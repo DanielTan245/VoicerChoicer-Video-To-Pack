@@ -157,15 +157,16 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then
             TAG="${GITHUB_REF_NAME}"
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* -R "$REPO" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" release-assets/* -R "$REPO" \
               --title "Choicer Voicer Dub-Pack Studio $TAG" \
               --notes "Desktop installers for macOS (Apple Silicon .dmg) and Windows (x64 Setup.exe). Includes bundled FFmpeg, yt-dlp, and one-click in-app AI setup for WhisperX & audio-separator."
           fi

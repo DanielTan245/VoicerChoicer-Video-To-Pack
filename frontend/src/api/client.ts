@@ -4,6 +4,7 @@ import type {
   ClipSegment,
   ExportFolderResponse,
   JobProgressEvent,
+  MlInstallStatus,
   PackInfo,
   ProcessingConfig,
   Project,
@@ -50,6 +51,16 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+  },
+
+  startMlInstall(): Promise<MlInstallStatus> {
+    return apiFetch<MlInstallStatus>("/api/settings/install-ml", {
+      method: "POST",
+    });
+  },
+
+  getMlInstallStatus(): Promise<MlInstallStatus> {
+    return apiFetch<MlInstallStatus>("/api/settings/install-ml/status");
   },
 
   // Projects CRUD

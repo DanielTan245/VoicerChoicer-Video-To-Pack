@@ -128,16 +128,20 @@ export function Step2Processing({
         </div>
 
         {mlMissing && (
-          <div className="alert alert-warn">
-            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <strong>Optional ML packages not installed in this Python environment.</strong>
-              <div className="small" style={{ marginTop: 4 }}>
-                Run <code className="mono">uv pip install -e &apos;.[ml]&apos;</code> in{" "}
-                <code className="mono">backend/</code> to enable WhisperX &amp; audio-separator, or
-                click <strong>Skip AI &amp; Mark Manually</strong> below.
+          <div className="alert alert-warn" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div className="row" style={{ alignItems: "flex-start" }}>
+              <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>AI packages are not installed yet.</strong>
+                <div className="small" style={{ marginTop: 4 }}>
+                  Click <strong>Install AI Models</strong> in Settings for one-click setup, or click{" "}
+                  <strong>Skip AI &amp; Mark Manually</strong> below.
+                </div>
               </div>
             </div>
+            <button type="button" className="btn btn-teal btn-sm" onClick={onOpenSettings}>
+              <Settings size={13} /> Install AI Models
+            </button>
           </div>
         )}
 

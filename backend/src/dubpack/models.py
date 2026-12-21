@@ -316,14 +316,24 @@ class JobProgressEvent(BaseModel):
     timestamp: str = Field(default_factory=utc_now_iso)
 
 
+class MlInstallStatus(BaseModel):
+    state: Literal["idle", "installing", "completed", "error"] = "idle"
+    progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    message: str = "Not started"
+    detail: str | None = None
+    logs: list[str] = Field(default_factory=list)
+
+
 class HardwareCapabilities(BaseModel):
     ffmpeg_installed: bool
     ffmpeg_version: str | None = None
+    uv_installed: bool = False
     cuda_available: bool = False
     cuda_device_name: str | None = None
     resolved_device: Literal["cuda", "cpu"] = "cpu"
     audio_separator_installed: bool = False
     whisperx_installed: bool = False
+    ml_managed_venv: bool = False
     recommended_whisper_model: str = "small"
 
 

@@ -1,7 +1,17 @@
-import { useState } from "react";
-import { CheckCircle2, Cpu, KeyRound, Save, Trash2, X, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  KeyRound,
+  Loader2,
+  Save,
+  Trash2,
+  X,
+  XCircle,
+} from "lucide-react";
 import { api } from "../api/client";
-import type { SettingsResponse } from "../types/project";
+import type { MlInstallStatus, SettingsResponse } from "../types/project";
 
 interface SettingsModalProps {
   settings: SettingsResponse;
@@ -17,6 +27,45 @@ export function SettingsModal({ settings, onClose, onUpdated }: SettingsModalPro
   const [separatorModel, setSeparatorModel] = useState(settings.separator_model);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mlStatus, setMlStatus] = useState<MlInstallStatus | null>(null);
+
+  // Poll installer status on open & while installing
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      try {
+        const status = await api.getMlInstallStatus();
+        if (!active) return;
+        setMlStatus(status);
+        if (status.state === "completed") {
+          const fresh = await api.getSettings();
+          if (active) onUpdated(fresh);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      if (mlStatus?.state === "installing") {
+        void poll();
+      }
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [mlStatus?.state, onUpdated]);
+
+  const handleStartMlInstall = async () => {
+    setError(null);
+    try {
+      const status = await api.startMlInstall();
+      setMlStatus(status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to start AI package installer.");
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -53,6 +102,8 @@ export function SettingsModal({ settings, onClose, onUpdated }: SettingsModalPro
   };
 
   const hw = settings.hardware;
+  const mlReady = hw.audio_separator_installed && hw.whisperx_installed;
+  const installing = mlStatus?.state === "installing";
 
   return (
     <div className="overlay-backdrop" onClick={onClose}>
@@ -66,17 +117,20 @@ export function SettingsModal({ settings, onClose, onUpdated }: SettingsModalPro
         <div className="row-between">
           <div>
             <h2 className="panel-title">Studio Settings &amp; Hardware</h2>
-            <p className="panel-subtitle">
-              Saved locally in <span className="mono">tmp/settings.json</span>
-            </p>
+            <p className="panel-subtitle">Preferences are saved locally on your computer</p>
           </div>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={onClose}
+            aria-label="Close"
+          >
             <X size={18} />
           </button>
         </div>
 
-        <div className="panel" style={{ padding: 14, background: "var(--bg-input)" }}>
-          <div className="row-between" style={{ marginBottom: 10 }}>
+        <div className="panel stack" style={{ padding: 14, background: "var(--bg-input)" }}>
+          <div className="row-between">
             <span className="small" style={{ fontWeight: 600 }}>
               <Cpu size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
               Environment Status
@@ -100,14 +154,75 @@ export function SettingsModal({ settings, onClose, onUpdated }: SettingsModalPro
               {hw.whisperx_installed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
               WhisperX
             </span>
+            {hw.ml_managed_venv && <span className="badge badge-teal">Managed AI Runtime</span>}
           </div>
-          {(!hw.audio_separator_installed || !hw.whisperx_installed) && (
-            <p className="small muted" style={{ margin: "10px 0 0" }}>
-              To enable automated AI separation and transcription, install optional ML extras:{" "}
-              <code className="mono">uv pip install -e &apos;.[ml]&apos;</code> inside{" "}
-              <code className="mono">backend/</code>. Manual trimming, editing, preview, and export
-              work without ML extras.
-            </p>
+
+          {!mlReady && (
+            <div className="stack" style={{ gap: 8, marginTop: 4 }}>
+              <p className="small muted" style={{ margin: 0 }}>
+                Install <strong>audio-separator</strong> and <strong>WhisperX</strong> once (~2–3 GB
+                download) to unlock automatic vocal removal, transcription, and per-clip
+                re-transcription.
+              </p>
+              <button
+                id="btn-install-ml"
+                type="button"
+                className="btn btn-teal btn-sm"
+                disabled={installing || !hw.uv_installed}
+                onClick={() => void handleStartMlInstall()}
+              >
+                {installing ? <Loader2 size={14} /> : <Download size={14} />}
+                {installing
+                  ? `Installing AI Models (${Math.round((mlStatus?.progress ?? 0) * 100)}%)...`
+                  : "Install AI Models (One-Click)"}
+              </button>
+              {!hw.uv_installed && (
+                <div className="small muted">
+                  Bundled <code className="mono">uv</code> installer not detected—install manually
+                  with <code className="mono">pip install -e &apos;.[ml]&apos;</code> in{" "}
+                  <code className="mono">backend/</code>.
+                </div>
+              )}
+            </div>
+          )}
+
+          {mlStatus && mlStatus.state !== "idle" && (
+            <div className="stack" style={{ gap: 6 }}>
+              <div className="row-between small">
+                <span>{mlStatus.message}</span>
+                <span className="mono muted">{Math.round(mlStatus.progress * 100)}%</span>
+              </div>
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.round(mlStatus.progress * 100)}%`,
+                    background: mlStatus.state === "error" ? "var(--danger)" : "var(--teal)",
+                  }}
+                />
+              </div>
+              {mlStatus.detail && (
+                <div className="alert alert-error small">{mlStatus.detail}</div>
+              )}
+              {mlStatus.logs.length > 0 && (
+                <pre
+                  className="mono small muted"
+                  style={{
+                    margin: 0,
+                    maxHeight: 110,
+                    overflowY: "auto",
+                    padding: 8,
+                    borderRadius: 6,
+                    background: "var(--bg-app)",
+                    border: "1px solid var(--border)",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {mlStatus.logs.slice(-8).join("\n")}
+                </pre>
+              )}
+            </div>
           )}
         </div>
 

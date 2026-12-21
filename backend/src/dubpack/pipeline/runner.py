@@ -113,6 +113,7 @@ def run_processing_pipeline(
                 backing_output_path=store.backing_stem_path(project.id),
                 model_filename=project.processing.separator_model or prefs.separator_model,
                 model_cache_dir=settings.models_cache_dir,
+                settings=settings,
             )
             project.has_vocals_stem = vocals_path.exists()
             project.has_backing_stem = backing_path.exists()
@@ -153,6 +154,7 @@ def run_processing_pipeline(
             hf_token=prefs.hf_token,
             min_speakers=project.processing.min_speakers,
             max_speakers=project.processing.max_speakers,
+            settings=settings,
         )
 
         emit(

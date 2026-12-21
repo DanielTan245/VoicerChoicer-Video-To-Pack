@@ -8,6 +8,8 @@ packs_voice/
 models/
 weights/
 .cache/
+packaging/bin/
+.build-venv/
 
 # Raw & generated media files (keep test fixtures in tests/fixtures/)
 *.ogv

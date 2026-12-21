@@ -21,11 +21,18 @@ ml = [
     "audio-separator>=0.24.0",
     "whisperx>=3.1.0",
 ]
+desktop = [
+    "pywebview>=5.3.0",
+    "pyinstaller>=6.11.0",
+]
 dev = [
     "pytest>=8.3.0",
     "httpx>=0.27.0",
     "ruff>=0.7.0",
 ]
+
+[project.scripts]
+dubpack-desktop = "dubpack.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

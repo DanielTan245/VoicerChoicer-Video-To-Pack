@@ -150,14 +150,24 @@ export interface ExportFolderResponse {
   reused_backing_cache: boolean;
 }
 
+export interface MlInstallStatus {
+  state: "idle" | "installing" | "completed" | "error";
+  progress: number;
+  message: string;
+  detail: string | null;
+  logs: string[];
+}
+
 export interface HardwareCapabilities {
   ffmpeg_installed: boolean;
   ffmpeg_version: string | null;
+  uv_installed: boolean;
   cuda_available: boolean;
   cuda_device_name: string | null;
   resolved_device: "cuda" | "cpu";
   audio_separator_installed: boolean;
   whisperx_installed: boolean;
+  ml_managed_venv: boolean;
   recommended_whisper_model: string;
 }
 

@@ -1,0 +1,171 @@
+name: Build Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag to publish (e.g. v0.1.0). Leave blank to build downloadable artifacts only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (.dmg)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend static bundle
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch static macOS ARM64 ffmpeg, ffprobe & bundle uv
+        run: |
+          mkdir -p packaging/bin /tmp/ffmpeg-mac
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg-mac/ffmpeg.zip
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip" -o /tmp/ffmpeg-mac/ffprobe.zip
+          unzip -o /tmp/ffmpeg-mac/ffmpeg.zip -d packaging/bin
+          unzip -o /tmp/ffmpeg-mac/ffprobe.zip -d packaging/bin
+          cp "$(which uv)" packaging/bin/uv
+          chmod +x packaging/bin/ffmpeg packaging/bin/ffprobe packaging/bin/uv
+
+      - name: Install backend & desktop packaging dependencies
+        run: |
+          uv venv .build-venv --python 3.12
+          uv pip install --python .build-venv/bin/python -e "./backend[desktop]"
+
+      - name: Build macOS .app with PyInstaller
+        run: |
+          .build-venv/bin/pyinstaller --noconfirm --clean packaging/dubpack.spec
+
+      - name: Package .dmg installer
+        run: |
+          mkdir -p dist/dmg-stage dist/release
+          cp -R "dist/Choicer Voicer Dub-Pack Studio.app" dist/dmg-stage/
+          ln -s /Applications dist/dmg-stage/Applications
+          hdiutil create \
+            -volname "Choicer Voicer Dub-Pack Studio" \
+            -srcfolder dist/dmg-stage \
+            -ov -format UDZO \
+            dist/release/ChoicerVoicerDubPackStudio-macOS-arm64.dmg
+
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/release/ChoicerVoicerDubPackStudio-macOS-arm64.dmg
+
+  build-windows:
+    name: Build Windows (Setup.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend static bundle
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch static Windows x64 ffmpeg, ffprobe & bundle uv
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path packaging\bin, $env:TEMP\ffmpeg-win | Out-Null
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "$env:TEMP\ffmpeg-win\ffmpeg.zip"
+          Expand-Archive -Path "$env:TEMP\ffmpeg-win\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg-win\extracted" -Force
+          $binDir = Get-ChildItem -Path "$env:TEMP\ffmpeg-win\extracted" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Copy-Item "$binDir\ffmpeg.exe" "packaging\bin\ffmpeg.exe" -Force
+          Copy-Item "$binDir\ffprobe.exe" "packaging\bin\ffprobe.exe" -Force
+          $uvPath = (Get-Command uv).Source
+          Copy-Item $uvPath "packaging\bin\uv.exe" -Force
+
+      - name: Install backend & desktop packaging dependencies
+        shell: pwsh
+        run: |
+          uv venv .build-venv --python 3.12
+          uv pip install --python .build-venv\Scripts\python.exe -e ".\backend[desktop]"
+
+      - name: Build Windows app with PyInstaller
+        shell: pwsh
+        run: |
+          .build-venv\Scripts\pyinstaller.exe --noconfirm --clean packaging\dubpack.spec
+
+      - name: Build Windows Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } elseif ("${{ inputs.release_tag }}" -ne "") { "${{ inputs.release_tag }}".TrimStart("v") } else { "0.1.0" }
+          iscc "/DAppVersion=$version" packaging\installer.iss
+
+      - name: Upload Windows Setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/installer/ChoicerVoicerDubPackStudio-Windows-Setup.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Choicer Voicer Dub-Pack Studio $TAG" \
+              --notes "Desktop installers for macOS (Apple Silicon .dmg) and Windows (x64 Setup.exe). Includes bundled FFmpeg, yt-dlp, and one-click in-app AI setup for WhisperX & audio-separator."
+          fi

@@ -1,16 +1,84 @@
-"""Application configuration and runtime user preferences."""
+"""Application configuration, frozen desktop app-data paths, and user preferences."""
 
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+APP_DIR_NAME = "ChoicerVoicerDubPackStudio"
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_TMP_ROOT = REPO_ROOT / "tmp"
+
+
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller bundle."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_bundle_root() -> Path:
+    """Return PyInstaller _MEIPASS root when frozen, or repository root in dev."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return REPO_ROOT
+
+
+def get_bundled_bin_dir() -> Path | None:
+    """Locate bundled ffmpeg/ffprobe/uv binaries inside a packaged desktop bundle."""
+    candidates = [
+        get_bundle_root() / "bin",
+        REPO_ROOT / "packaging" / "bin",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def get_static_frontend_dir() -> Path | None:
+    """Locate compiled React static assets (frontend/dist) if available."""
+    env_override = os.environ.get("DUBPACK_STATIC_DIR")
+    candidates: list[Path] = []
+    if env_override:
+        candidates.append(Path(env_override))
+    candidates.extend(
+        [
+            get_bundle_root() / "frontend_dist",
+            REPO_ROOT / "frontend" / "dist",
+        ]
+    )
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+def resolve_default_data_dir() -> Path:
+    """Return writable user app-data dir when frozen, or repo-local tmp/ in dev mode."""
+    env_override = os.environ.get("DUBPACK_APP_DATA_DIR")
+    if env_override:
+        return Path(env_override).expanduser()
+
+    if is_frozen():
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
+        if sys.platform == "win32":
+            local_appdata = os.environ.get("LOCALAPPDATA")
+            base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
+            return base / APP_DIR_NAME
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+        return base / "choicer-voicer-dub-pack-studio"
+
+    return REPO_ROOT / "tmp"
+
+
+DEFAULT_TMP_ROOT = resolve_default_data_dir()
 
 
 class AppSettings(BaseSettings):
@@ -30,7 +98,7 @@ class AppSettings(BaseSettings):
         default="UVR-MDX-NET-Inst_HQ_3.onnx",
         alias="SEPARATOR_MODEL",
     )
-    tmp_dir: Path = Field(default=DEFAULT_TMP_ROOT)
+    tmp_dir: Path = Field(default_factory=resolve_default_data_dir)
 
     @property
     def projects_dir(self) -> Path:
@@ -45,13 +113,17 @@ class AppSettings(BaseSettings):
         return path
 
     @property
+    def ml_venv_dir(self) -> Path:
+        return self.tmp_dir / "ml_venv"
+
+    @property
     def runtime_prefs_path(self) -> Path:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         return self.tmp_dir / "settings.json"
 
 
 class RuntimePreferences(BaseModel):
-    """User-editable preferences persisted locally in tmp/settings.json."""
+    """User-editable preferences persisted locally in settings.json."""
 
     hf_token: str | None = None
     default_export_dir: str | None = None
@@ -94,7 +166,7 @@ def save_runtime_preferences(
     settings: AppSettings,
     prefs: RuntimePreferences,
 ) -> RuntimePreferences:
-    """Persist runtime preferences to tmp/settings.json."""
+    """Persist runtime preferences to settings.json."""
     settings.runtime_prefs_path.write_text(
         prefs.model_dump_json(indent=2),
         encoding="utf-8",

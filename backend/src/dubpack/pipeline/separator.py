@@ -1,11 +1,13 @@
-"""Vocal and backing-track separation powered by audio-separator."""
+"""Vocal and backing-track separation powered by audio-separator (in-process or ml_venv)."""
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
+from dubpack.config import AppSettings
 from dubpack.exceptions import DependencyMissingError, DubPackError
+from dubpack.pipeline.ml_installer import get_ml_venv_python, run_ml_worker
 
 
 def separate_vocals_and_backing(
@@ -14,14 +16,29 @@ def separate_vocals_and_backing(
     backing_output_path: Path,
     model_filename: str = "UVR-MDX-NET-Inst_HQ_3.onnx",
     model_cache_dir: Path | None = None,
+    settings: AppSettings | None = None,
 ) -> tuple[Path, Path]:
     """Run audio-separator on trimmed audio to produce isolated vocals and backing stem WAVs."""
     try:
         from audio_separator.separator import Separator  # type: ignore[import-not-found]
     except ImportError as exc:
+        if settings is not None and get_ml_venv_python(settings) is not None:
+            run_ml_worker(
+                settings,
+                "separate",
+                {
+                    "input_audio_path": str(input_audio_path),
+                    "vocals_output_path": str(vocals_output_path),
+                    "backing_output_path": str(backing_output_path),
+                    "model_filename": model_filename,
+                    "model_cache_dir": str(model_cache_dir) if model_cache_dir else None,
+                },
+            )
+            return vocals_output_path, backing_output_path
+
         raise DependencyMissingError(
-            "audio-separator is not installed. Install ML dependencies via "
-            "`uv pip install -e '.[ml]'` (or toggle vocal separation off in Advanced Settings)."
+            "audio-separator is not installed. Click 'Install AI Models' in Settings "
+            "(or toggle vocal separation off in Step 2)."
         ) from exc
 
     work_dir = vocals_output_path.parent / "separator_work"
@@ -33,9 +50,9 @@ def separate_vocals_and_backing(
         separator = Separator(
             output_dir=str(work_dir),
             output_format="WAV",
-            model_file_dir=str(model_cache_dir)
-            if model_cache_dir
-            else "/tmp/audio-separator-models",
+            model_file_dir=(
+                str(model_cache_dir) if model_cache_dir else "/tmp/audio-separator-models"
+            ),
         )
         separator.load_model(model_filename=model_filename)
         output_files = separator.separate(str(input_audio_path))
@@ -63,7 +80,6 @@ def separate_vocals_and_backing(
         ):
             backing_src = path
 
-    # Fallback if a model uses non-standard stem naming
     if vocals_src is None and len(resolved_paths) >= 1:
         vocals_src = resolved_paths[0]
     if backing_src is None and len(resolved_paths) >= 2:

@@ -2,6 +2,15 @@
 
 Turn any local video or YouTube scene into a ready-to-play **The Choicer Voicer (v0.5+ Dub Mode)** voice pack.
 
+## Download & Install (No Coding Required)
+1. Open the repository's **Releases** page on GitHub and download the installer for your OS:
+   - **macOS (Apple Silicon):** `ChoicerVoicerDubPackStudio-macOS-arm64.dmg` — open the `.dmg` and drag **Choicer Voicer Dub-Pack Studio** into **Applications**. *(First launch on macOS: right-click → **Open** if Gatekeeper prompts for an unsigned app.)*
+   - **Windows (x64):** `ChoicerVoicerDubPackStudio-Windows-Setup.exe` — double-click to install (no admin rights required; click **More info → Run anyway** if SmartScreen prompts).
+2. Open **Choicer Voicer Dub-Pack Studio** — `ffmpeg`, `ffprobe`, and `yt-dlp` are already bundled!
+3. *(Optional, for automatic AI vocal removal & transcription)* Click **Settings → Install AI Models (One-Click)** inside the app. It automatically detects NVIDIA GPUs vs CPU/Apple Silicon and sets up `audio-separator` + `WhisperX` in an isolated runtime—no Python or terminal needed.
+
+> **Building a new release:** Push a version tag like `git tag v0.1.0 && git push origin v0.1.0` (or click **Actions → Build Desktop Installers → Run workflow** on GitHub) to automatically build fresh `.dmg` and `Setup.exe` installers.
+
 ## Features
 - **Trim-First Ingestion:** Load a local video file or inspect a YouTube URL first and download only the chosen scene range (`yt-dlp --download-sections`, capped at 720p).
 - **AI Stem Separation & Alignment:** Toggleable vocal/backing separation (`audio-separator`) and forced-alignment transcription (`WhisperX`) with optional `pyannote` speaker diarization via `HF_TOKEN` (falls back gracefully to single-speaker / manual tagging).

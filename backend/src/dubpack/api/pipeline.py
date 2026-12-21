@@ -118,6 +118,7 @@ def retranscribe_clip(
             preferred_device=prefs.device,
             whisper_model=whisper_model,
             language=language,
+            settings=settings,
         )
 
     clip.caption = new_caption or clip.caption

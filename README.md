@@ -11,6 +11,27 @@ Turn any local video or YouTube scene into a ready-to-play **The Choicer Voicer 
 
 > **Building a new release:** Push a version tag like `git tag v0.1.0 && git push origin v0.1.0` (or click **Actions → Build Desktop Installers → Run workflow** on GitHub) to automatically build fresh `.dmg` and `Setup.exe` installers.
 
+## Docker Quick Start (One Command — No Python, Node, or FFmpeg Install Needed)
+If you have [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine) installed, everything (`ffmpeg`, Python 3.11, React UI, `yt-dlp`, `audio-separator`, and `WhisperX`) builds and runs inside one container:
+
+```bash
+# Standard (CPU / Apple Silicon) — includes AI models
+docker compose up --build
+
+# Or with NVIDIA GPU acceleration (CUDA):
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+
+# Need a different port (e.g., if 8000 is busy)?
+PORT=8001 docker compose up --build
+
+# Lightweight build without AI packages (fast build for manual editing/export):
+INSTALL_ML=false docker compose up --build
+```
+
+Then open `http://localhost:8000` (or your chosen `PORT`).
+- **Persisted data:** Projects, settings, and downloaded WhisperX/HuggingFace model weights are saved in `./tmp/` so they aren't re-downloaded on restart.
+- **Direct folder exports:** Exporting to `/app/exports` (the default inside Docker) writes straight into `./exports/` on your computer. You can also edit `docker-compose.yml` to mount your game's `packs_voice` folder directly to `/app/exports`.
+
 ## Features
 - **Trim-First Ingestion:** Load a local video file or inspect a YouTube URL first and download only the chosen scene range (`yt-dlp --download-sections`, capped at 720p).
 - **AI Stem Separation & Alignment:** Toggleable vocal/backing separation (`audio-separator`) and forced-alignment transcription (`WhisperX`) with optional `pyannote` speaker diarization via `HF_TOKEN` (falls back gracefully to single-speaker / manual tagging).

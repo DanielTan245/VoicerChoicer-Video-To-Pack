@@ -1,0 +1,24 @@
+services:
+  dubpack:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Set INSTALL_ML=false for a fast lightweight build without audio-separator/WhisperX
+        INSTALL_ML: ${INSTALL_ML:-true}
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-}
+    container_name: choicer-voicer-dubpack
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+      - DEVICE=${DEVICE:-auto}
+      - WHISPER_MODEL=${WHISPER_MODEL:-auto}
+      - SEPARATOR_MODEL=${SEPARATOR_MODEL:-UVR-MDX-NET-Inst_HQ_3.onnx}
+      - DEFAULT_EXPORT_DIR=${DEFAULT_EXPORT_DIR:-/app/exports}
+    volumes:
+      # Persists projects, settings.json, cached OGV files, and downloaded AI models
+      - ./tmp:/app/tmp
+      # Direct folder exports land in ./exports/ on your host (or point to your game's packs_voice)
+      - ./exports:/app/exports
+    restart: unless-stopped

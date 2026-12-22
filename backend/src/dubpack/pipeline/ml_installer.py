@@ -202,6 +202,7 @@ class MlInstallerManager:
                 raise DubPackError(f"Failed to locate Python inside {venv_dir}")
 
             # 2. Install PyTorch (CUDA wheel automatically if NVIDIA GPU detected on Windows/Linux)
+            # Pin <2.9 (2.8.x): torchaudio 2.9+ removed AudioMetaData used by WhisperX/pyannote
             nvidia = has_nvidia_gpu()
             if nvidia:
                 self._stream_cmd(
@@ -211,8 +212,8 @@ class MlInstallerManager:
                         "install",
                         "--python",
                         str(python_bin),
-                        "torch",
-                        "torchaudio",
+                        "torch>=2.5,<2.9",
+                        "torchaudio>=2.5,<2.9",
                         "--index-url",
                         "https://download.pytorch.org/whl/cu124",
                     ],
@@ -227,14 +228,14 @@ class MlInstallerManager:
                         "install",
                         "--python",
                         str(python_bin),
-                        "torch",
-                        "torchaudio",
+                        "torch>=2.5,<2.9",
+                        "torchaudio>=2.5,<2.9",
                     ],
                     progress=0.45,
                     label="Installing PyTorch runtime...",
                 )
 
-            # 3. Install audio-separator & whisperx
+            # 3. Install audio-separator & whisperx (keep torch/torchaudio <2.9 pinned)
             sep_pkg = "audio-separator[gpu]" if nvidia else "audio-separator[cpu]"
             self._stream_cmd(
                 [
@@ -243,6 +244,8 @@ class MlInstallerManager:
                     "install",
                     "--python",
                     str(python_bin),
+                    "torch>=2.5,<2.9",
+                    "torchaudio>=2.5,<2.9",
                     sep_pkg,
                     "whisperx",
                 ],

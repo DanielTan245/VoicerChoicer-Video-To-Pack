@@ -42,15 +42,16 @@ COPY backend/src ./src
 RUN uv pip install --system --no-cache .
 
 # Install heavy ML packages (audio-separator + WhisperX) when INSTALL_ML=true
+# Pin torch/torchaudio <2.9 (2.8.x) because torchaudio 2.9+ removed AudioMetaData / list_audio_backends used by WhisperX & pyannote
 # build-essential is installed temporarily to compile diffq's C extension, then purged to keep the image lean
 RUN if [ "$INSTALL_ML" = "true" ]; then \
       apt-get update && apt-get install -y --no-install-recommends build-essential && \
       if [ -n "$TORCH_INDEX_URL" ]; then \
         uv pip install --system --no-cache --extra-index-url "$TORCH_INDEX_URL" --index-strategy unsafe-best-match \
-          torch torchaudio "audio-separator[gpu]" whisperx; \
+          "torch>=2.5,<2.9" "torchaudio>=2.5,<2.9" "audio-separator[gpu]" whisperx; \
       else \
         uv pip install --system --no-cache --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
-          torch torchaudio "audio-separator[cpu]" whisperx; \
+          "torch>=2.5,<2.9" "torchaudio>=2.5,<2.9" "audio-separator[cpu]" whisperx; \
       fi && \
       apt-get purge -y --auto-remove build-essential && \
       rm -rf /var/lib/apt/lists/*; \

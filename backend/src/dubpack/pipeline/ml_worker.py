@@ -155,7 +155,55 @@ def _resolve_device_args(preferred_device: str, whisper_model: str) -> tuple[str
     return device, compute_type, model_name, batch_size
 
 
+def _ensure_torchaudio_compat() -> None:
+    """Restore legacy torchaudio symbols removed in 2.9+ for WhisperX / pyannote / SpeechBrain."""
+    from dataclasses import dataclass
+
+    try:
+        import torchaudio  # type: ignore[import-not-found]
+    except ImportError:
+        return
+
+    if not hasattr(torchaudio, "AudioMetaData"):
+
+        @dataclass
+        class AudioMetaData:
+            sample_rate: int
+            num_frames: int
+            num_channels: int
+            bits_per_sample: int = 0
+            encoding: str = "UNKNOWN"
+
+        torchaudio.AudioMetaData = AudioMetaData  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "list_audio_backends"):
+        torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "get_audio_backend"):
+        torchaudio.get_audio_backend = lambda: "soundfile"  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "set_audio_backend"):
+        torchaudio.set_audio_backend = lambda _backend: None  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "info"):
+
+        def _info(uri: object, format: object = None, backend: object = None) -> object:
+            import soundfile as sf  # type: ignore[import-not-found]
+
+            sf_info = sf.info(str(uri))
+            return torchaudio.AudioMetaData(  # type: ignore[attr-defined]
+                sample_rate=int(sf_info.samplerate),
+                num_frames=int(sf_info.frames),
+                num_channels=int(sf_info.channels),
+                bits_per_sample=0,
+                encoding=str(sf_info.subtype or "UNKNOWN"),
+            )
+
+        torchaudio.info = _info  # type: ignore[attr-defined]
+
+
 def _cmd_transcribe(payload: dict[str, object]) -> dict[str, object]:
+    _ensure_torchaudio_compat()
     import whisperx  # type: ignore[import-not-found]
 
     audio_path = str(payload["audio_path"])
@@ -243,6 +291,7 @@ def _cmd_transcribe(payload: dict[str, object]) -> dict[str, object]:
 
 
 def _cmd_retranscribe(payload: dict[str, object]) -> dict[str, object]:
+    _ensure_torchaudio_compat()
     import whisperx  # type: ignore[import-not-found]
 
     clip_path = str(payload["clip_audio_path"])

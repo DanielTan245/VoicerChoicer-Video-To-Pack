@@ -31,6 +31,51 @@ class TranscriptionResult:
     diarization_used: bool
 
 
+def ensure_torchaudio_compat() -> None:
+    """Restore legacy torchaudio symbols removed in 2.9+ for WhisperX / pyannote / SpeechBrain."""
+    try:
+        import torchaudio  # type: ignore[import-not-found]
+    except ImportError:
+        return
+
+    if not hasattr(torchaudio, "AudioMetaData"):
+
+        @dataclass
+        class AudioMetaData:
+            sample_rate: int
+            num_frames: int
+            num_channels: int
+            bits_per_sample: int = 0
+            encoding: str = "UNKNOWN"
+
+        torchaudio.AudioMetaData = AudioMetaData  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "list_audio_backends"):
+        torchaudio.list_audio_backends = lambda: ["soundfile"]  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "get_audio_backend"):
+        torchaudio.get_audio_backend = lambda: "soundfile"  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "set_audio_backend"):
+        torchaudio.set_audio_backend = lambda _backend: None  # type: ignore[attr-defined]
+
+    if not hasattr(torchaudio, "info"):
+
+        def _info(uri: object, format: object = None, backend: object = None) -> object:
+            import soundfile as sf  # type: ignore[import-not-found]
+
+            sf_info = sf.info(str(uri))
+            return torchaudio.AudioMetaData(  # type: ignore[attr-defined]
+                sample_rate=int(sf_info.samplerate),
+                num_frames=int(sf_info.frames),
+                num_channels=int(sf_info.channels),
+                bits_per_sample=0,
+                encoding=str(sf_info.subtype or "UNKNOWN"),
+            )
+
+        torchaudio.info = _info  # type: ignore[attr-defined]
+
+
 def _resolve_device_and_model(
     preferred_device: Literal["auto", "cuda", "cpu"],
     whisper_model: str,
@@ -57,6 +102,7 @@ def transcribe_and_diarize(
     settings: AppSettings | None = None,
 ) -> TranscriptionResult:
     """Run WhisperX transcription, forced alignment, and optional pyannote diarization."""
+    ensure_torchaudio_compat()
     try:
         import whisperx  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -185,6 +231,7 @@ def retranscribe_single_clip(
     settings: AppSettings | None = None,
 ) -> str:
     """Fast WhisperX transcription on a single short clip WAV for targeted caption fixes."""
+    ensure_torchaudio_compat()
     try:
         import whisperx  # type: ignore[import-not-found]
     except ImportError as exc:

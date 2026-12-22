@@ -110,3 +110,27 @@ def test_mix_stems_wav_combines_multiple_stems(tmp_path: Path) -> None:
     info = probe_media(mixed)
     assert info.has_audio is True
     assert info.duration == pytest.approx(1.0, abs=0.05)
+
+
+def test_ensure_torchaudio_compat_restores_removed_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from dubpack.pipeline.transcribe import ensure_torchaudio_compat
+
+    fake_ta = types.ModuleType("torchaudio")
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+
+    assert not hasattr(fake_ta, "AudioMetaData")
+    assert not hasattr(fake_ta, "list_audio_backends")
+
+    ensure_torchaudio_compat()
+
+    assert hasattr(fake_ta, "AudioMetaData")
+    meta = fake_ta.AudioMetaData(sample_rate=16000, num_frames=32000, num_channels=1)
+    assert meta.sample_rate == 16000
+    assert fake_ta.list_audio_backends() == ["soundfile"]
+    assert fake_ta.get_audio_backend() == "soundfile"
+    assert hasattr(fake_ta, "info")

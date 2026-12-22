@@ -62,9 +62,9 @@ COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 WORKDIR /app
 RUN mkdir -p /app/tmp /app/exports
 
-EXPOSE 8000
+EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:8765/api/health || exit 1
 
-CMD ["uvicorn", "dubpack.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "dubpack.main:app", "--host", "0.0.0.0", "--port", "8765"]

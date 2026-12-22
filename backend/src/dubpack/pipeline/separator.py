@@ -3,11 +3,92 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 
 from dubpack.config import AppSettings
-from dubpack.exceptions import DependencyMissingError, DubPackError
+from dubpack.exceptions import DependencyMissingError, DubPackError, ExternalCommandError
 from dubpack.pipeline.ml_installer import get_ml_venv_python, run_ml_worker
+
+_NON_VOCAL_TAGS = (
+    "no_vocals",
+    "no-vocals",
+    "no_vocal",
+    "non_vocal",
+    "instrumental",
+    "(inst)",
+    "_inst",
+    "accompaniment",
+    "backing",
+    "karaoke",
+    "music",
+    "drums",
+    "bass",
+    "other",
+)
+
+
+def classify_separator_outputs(resolved_paths: list[Path]) -> tuple[Path | None, list[Path]]:
+    """Separate vocal stem from one or more non-vocal stems.
+
+    Checks negative tags (such as ``No_Vocals`` or ``Instrumental``) *before* checking
+    ``vocal`` so stems can never be swapped, and collects all non-vocal stems (e.g.,
+    ``Drums`` + ``Bass`` + ``Other`` from 4-stem Demucs models) for clean mixing.
+    """
+    vocals_src: Path | None = None
+    backing_sources: list[Path] = []
+
+    for path in resolved_paths:
+        lower = path.name.lower()
+        if any(tag in lower for tag in _NON_VOCAL_TAGS):
+            backing_sources.append(path)
+        elif "vocal" in lower and vocals_src is None:
+            vocals_src = path
+        else:
+            backing_sources.append(path)
+
+    if vocals_src is None and len(resolved_paths) >= 2:
+        vocals_src = resolved_paths[0]
+        backing_sources = [p for p in resolved_paths[1:] if p != vocals_src]
+
+    return vocals_src, backing_sources
+
+
+def mix_stems_wav(stem_paths: list[Path], output_path: Path) -> Path:
+    """Sum multiple non-vocal stems (e.g., Drums + Bass + Other) into a single WAV."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if len(stem_paths) == 1:
+        shutil.move(str(stem_paths[0]), str(output_path))
+        return output_path
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    for stem in stem_paths:
+        cmd.extend(["-i", str(stem)])
+    inputs_label = "".join(f"[{idx}:a]" for idx in range(len(stem_paths)))
+    cmd.extend(
+        [
+            "-filter_complex",
+            f"{inputs_label}amix=inputs={len(stem_paths)}:duration=longest:normalize=0[out]",
+            "-map",
+            "[out]",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            str(output_path),
+        ]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise ExternalCommandError(
+            tool="ffmpeg",
+            returncode=proc.returncode,
+            stderr=proc.stderr,
+            command=cmd,
+        )
+    return output_path
 
 
 def separate_vocals_and_backing(
@@ -67,25 +148,9 @@ def separate_vocals_and_backing(
         if candidate.exists():
             resolved_paths.append(candidate)
 
-    vocals_src: Path | None = None
-    backing_src: Path | None = None
+    vocals_src, backing_sources = classify_separator_outputs(resolved_paths)
 
-    for path in resolved_paths:
-        lower = path.name.lower()
-        if "vocal" in lower and vocals_src is None:
-            vocals_src = path
-        elif (
-            any(tag in lower for tag in ("instrumental", "no_vocals", "music", "backing"))
-            and backing_src is None
-        ):
-            backing_src = path
-
-    if vocals_src is None and len(resolved_paths) >= 1:
-        vocals_src = resolved_paths[0]
-    if backing_src is None and len(resolved_paths) >= 2:
-        backing_src = resolved_paths[1]
-
-    if vocals_src is None or backing_src is None:
+    if vocals_src is None or not backing_sources:
         raise DubPackError(
             f"audio-separator did not return both vocals and instrumental stems: {output_files}"
         )
@@ -93,6 +158,6 @@ def separate_vocals_and_backing(
     vocals_output_path.parent.mkdir(parents=True, exist_ok=True)
     backing_output_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(vocals_src), str(vocals_output_path))
-    shutil.move(str(backing_src), str(backing_output_path))
+    mix_stems_wav(backing_sources, backing_output_path)
     shutil.rmtree(work_dir, ignore_errors=True)
     return vocals_output_path, backing_output_path

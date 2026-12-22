@@ -150,16 +150,17 @@ def import_pack_from_folder(pack_folder: Path, store: ProjectStore) -> Project:
             project.pack_info.has_custom_icon = True
             break
 
-    # Import backing track if present
-    for ext in (".ogg", ".mp3", ".wav"):
-        backing_src = pack_root / f"_backing_track{ext}"
+    # Import backing track if present (preserve format in cache for instant re-export)
+    for fmt in ("mp3", "ogg", "wav"):
+        backing_src = pack_root / f"_backing_track.{fmt}"
         if backing_src.exists():
             extract_audio_wav(backing_src, store.backing_stem_path(project.id))
             project.has_backing_stem = True
             project.processing.separate_vocals = True
-            if ext == ".ogg":
-                shutil.copy2(backing_src, store.cached_backing_ogg_path(project.id))
-                project.export_cache.backing_cache_key = "imported"
+            project.pack_info.backing_format = fmt  # type: ignore[assignment]
+            shutil.copy2(backing_src, store.cached_backing_path(project.id, fmt))
+            project.export_cache.backing_cache_key = "imported"
+            project.export_cache.backing_cache_format = fmt  # type: ignore[assignment]
             break
 
     # Discover clip audio files (ignoring underscore-prefixed pack assets and dub_video)
@@ -229,6 +230,8 @@ def import_pack_from_folder(pack_folder: Path, store: ProjectStore) -> Project:
         clip = ClipSegment(
             start_sec=round(start_sec, 3),
             end_sec=end_sec,
+            raw_start_sec=round(start_sec, 3),
+            raw_end_sec=end_sec,
             caption=caption,
             character_id=char_id,
             dub_only=dub_only,

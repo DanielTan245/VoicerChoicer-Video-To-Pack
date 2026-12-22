@@ -29,6 +29,7 @@ export interface ProcessingConfig {
   enable_diarization: boolean;
   min_speakers: number | null;
   max_speakers: number | null;
+  clip_buffer_ms: number;
 }
 
 export interface Character {
@@ -41,6 +42,8 @@ export interface ClipSegment {
   id: string;
   start_sec: number;
   end_sec: number;
+  raw_start_sec: number | null;
+  raw_end_sec: number | null;
   caption: string;
   character_id: string | null;
   dub_only: boolean;
@@ -49,6 +52,8 @@ export interface ClipSegment {
   thumbnail_filename: string | null;
 }
 
+export type BackingFormat = "mp3" | "wav" | "ogg";
+
 export interface PackInfo {
   name: string;
   subtitle: string;
@@ -56,11 +61,14 @@ export interface PackInfo {
   description: string;
   icon_timestamp_sec: number | null;
   has_custom_icon: boolean;
+  backing_format: BackingFormat;
 }
 
 export interface ExportCacheState {
   ogv_cache_key: string | null;
   backing_cache_key: string | null;
+  backing_cache_format: BackingFormat | null;
+  composite_backing_key: string | null;
   last_export_path: string | null;
   last_exported_at: string | null;
 }
@@ -197,4 +205,64 @@ export function formatTimecode(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe - mins * 60;
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(2).padStart(5, "0")}`;
+}
+
+export function applyClipBuffer(
+  clips: ClipSegment[],
+  bufferMs: number,
+  sceneDuration: number | null
+): ClipSegment[] {
+  if (clips.length === 0) return [];
+  const padSec = Math.max(0, bufferMs) / 1000;
+  const ordered = [...clips].sort((a, b) => {
+    const as = a.raw_start_sec ?? a.start_sec;
+    const bs = b.raw_start_sec ?? b.start_sec;
+    if (as !== bs) return as - bs;
+    return (a.raw_end_sec ?? a.end_sec) - (b.raw_end_sec ?? b.end_sec);
+  });
+
+  const bases = ordered.map((c) => ({
+    start: c.raw_start_sec ?? c.start_sec,
+    end: c.raw_end_sec ?? c.end_sec,
+  }));
+
+  const padded = bases.map((b) => {
+    const s = Math.max(0, b.start - padSec);
+    let e = b.end + padSec;
+    if (sceneDuration && sceneDuration > 0) {
+      e = Math.min(sceneDuration, e);
+    }
+    return { start: s, end: e };
+  });
+
+  for (let i = 0; i < padded.length - 1; i++) {
+    if (padded[i].end > padded[i + 1].start) {
+      if (bases[i].end <= bases[i + 1].start) {
+        const mid = (bases[i].end + bases[i + 1].start) / 2;
+        padded[i].end = Math.max(padded[i].start + 0.05, mid);
+        padded[i + 1].start = Math.min(padded[i + 1].end - 0.05, mid);
+      } else {
+        padded[i].end = Math.min(padded[i].end, bases[i].end);
+        padded[i + 1].start = Math.max(padded[i + 1].start, bases[i + 1].start);
+      }
+    }
+  }
+
+  return ordered.map((clip, i) => {
+    let finalStart = Number(Math.max(0, padded[i].start).toFixed(3));
+    let finalEnd = Number(Math.max(finalStart + 0.05, padded[i].end).toFixed(3));
+    if (sceneDuration && sceneDuration > 0) {
+      finalEnd = Number(Math.min(sceneDuration, finalEnd).toFixed(3));
+      if (finalEnd <= finalStart) {
+        finalStart = Number(Math.max(0, finalEnd - 0.05).toFixed(3));
+      }
+    }
+    return {
+      ...clip,
+      raw_start_sec: Number(bases[i].start.toFixed(3)),
+      raw_end_sec: Number(bases[i].end.toFixed(3)),
+      start_sec: finalStart,
+      end_sec: finalEnd,
+    };
+  });
 }

@@ -50,7 +50,14 @@ export function DubPreviewPlayer({ project }: DubPreviewPlayerProps) {
     }
   };
 
-  // Preload backing stem + every sliced peak-normalized clip WAV into Web Audio buffers
+  const hasBackingAudio = project.has_backing_stem || project.has_original_audio;
+
+  const clipBoundsKey = useMemo(
+    () => sortedClips.map((c) => `${c.id}:${c.start_sec.toFixed(3)}-${c.end_sec.toFixed(3)}`).join("|"),
+    [sortedClips]
+  );
+
+  // Preload composite backing track + every sliced peak-normalized clip WAV into Web Audio buffers
   useEffect(() => {
     let cancelled = false;
     setLoadingAudio(true);
@@ -63,11 +70,19 @@ export function DubPreviewPlayer({ project }: DubPreviewPlayerProps) {
         const ctx = audioCtxRef.current ?? new AudioContext();
         audioCtxRef.current = ctx;
 
-        if (project.has_backing_stem) {
-          const res = await fetch(api.mediaUrl(project.id, "backing", `u=${project.updated_at}`));
+        if (hasBackingAudio) {
+          const res = await fetch(
+            api.mediaUrl(
+              project.id,
+              "composite_backing",
+              `u=${encodeURIComponent(project.updated_at)}&n=${sortedClips.length}`
+            )
+          );
           if (res.ok) {
             const arr = await res.arrayBuffer();
             backingBufRef.current = await ctx.decodeAudioData(arr);
+          } else {
+            backingBufRef.current = null;
           }
         } else {
           backingBufRef.current = null;
@@ -100,7 +115,7 @@ export function DubPreviewPlayer({ project }: DubPreviewPlayerProps) {
       cancelled = true;
       stopAudioNodes();
     };
-  }, [project.id, project.updated_at, project.has_backing_stem, sortedClips]);
+  }, [project.id, project.updated_at, hasBackingAudio, clipBoundsKey, sortedClips]);
 
   const startPlaybackAt = async (offsetSec: number) => {
     const ctx = audioCtxRef.current ?? new AudioContext();
@@ -205,10 +220,30 @@ export function DubPreviewPlayer({ project }: DubPreviewPlayerProps) {
     <div className="panel stack">
       <div className="row-between" style={{ flexWrap: "wrap" }}>
         <div>
-          <h3 className="panel-title">Final Dub-Mode Playback Simulator</h3>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <h3 className="panel-title">Final Dub-Mode Playback Simulator</h3>
+            {project.has_backing_stem ? (
+              <span
+                className="badge badge-teal"
+                title="AI-separated instrumental plays during spoken clips; original SFX & music play in all non-clip gaps"
+              >
+                AI-Separated Backing
+              </span>
+            ) : project.has_original_audio ? (
+              <span
+                className="badge badge-warn"
+                title="Original music & SFX plays between spoken clips and ducks cleanly during each voice line"
+              >
+                Ducked Fallback Backing
+              </span>
+            ) : null}
+          </div>
           <p className="panel-subtitle">
             Audition the exact sliced &amp; peak-normalized clips synced over{" "}
-            <code className="mono">_backing_track</code>. Mute a role to rehearse dubbing it.
+            <code className="mono">
+              _backing_track.{project.pack_info.backing_format ?? "mp3"}
+            </code>
+            . Mute a role to rehearse dubbing it.
           </p>
         </div>
         {loadingAudio && (
@@ -296,7 +331,7 @@ export function DubPreviewPlayer({ project }: DubPreviewPlayerProps) {
         <span className="small muted" style={{ fontWeight: 600 }}>
           Role Audio:
         </span>
-        {project.has_backing_stem && (
+        {hasBackingAudio && (
           <button
             type="button"
             className="speaker-chip"

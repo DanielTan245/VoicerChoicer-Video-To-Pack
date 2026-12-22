@@ -23,6 +23,7 @@ import {
 import { api } from "../api/client";
 import { useUndoRedo } from "../hooks/useUndoRedo";
 import {
+  applyClipBuffer,
   formatTimecode,
   SPEAKER_COLORS,
   type Character,
@@ -84,6 +85,7 @@ export function Step3Editor({
     project.has_vocals_stem ? "vocals" : "original_audio"
   );
   const [zoom, setZoom] = useState(60);
+  const [bufferMs, setBufferMs] = useState<number>(project.processing.clip_buffer_ms ?? 150);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [dirty, setDirty] = useState(false);
@@ -108,6 +110,7 @@ export function Step3Editor({
   // Reset undo history when switching projects
   useEffect(() => {
     resetEditor({ characters: project.characters, clips: project.clips });
+    setBufferMs(project.processing.clip_buffer_ms ?? 150);
     setDirty(false);
     setActiveTrack(project.has_vocals_stem ? "vocals" : "original_audio");
     setSelectedClipId((prev) =>
@@ -292,7 +295,9 @@ export function Step3Editor({
       commitEditor((prev) => ({
         ...prev,
         clips: prev.clips.map((c) =>
-          c.id === region.id ? { ...c, start_sec: start, end_sec: end } : c
+          c.id === region.id
+            ? { ...c, start_sec: start, end_sec: end, raw_start_sec: start, raw_end_sec: end }
+            : c
         ),
       }));
     });
@@ -341,7 +346,13 @@ export function Step3Editor({
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.saveEditorState(project.id, editor.characters, sortedClips);
+      const clampedBuffer = Math.max(0, Math.min(2000, Math.round(bufferMs) || 0));
+      const updated = await api.saveEditorState(
+        project.id,
+        editor.characters,
+        sortedClips,
+        clampedBuffer
+      );
       onProjectUpdated(updated);
       setDirty(false);
       setStatusMessage("Saved clip boundaries & cast.");
@@ -352,6 +363,21 @@ export function Step3Editor({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleApplyBuffer = () => {
+    const clampedMs = Math.max(0, Math.min(2000, Math.round(bufferMs) || 0));
+    setBufferMs(clampedMs);
+    const dur = project.scene_duration ?? wsRef.current?.getDuration() ?? null;
+    commitEditor((prev) => ({
+      ...prev,
+      clips: applyClipBuffer(prev.clips, clampedMs, dur),
+    }));
+    setStatusMessage(
+      clampedMs > 0
+        ? `Applied ±${clampedMs} ms clip edge buffer (clamped at midpoints to prevent overlaps).`
+        : "Reset all clips to exact unbuffered bounds (0 ms)."
+    );
   };
 
   const handlePlaySelectedClip = () => {
@@ -371,6 +397,8 @@ export function Step3Editor({
       id: makeLocalId(),
       start_sec: start,
       end_sec: end,
+      raw_start_sec: start,
+      raw_end_sec: end,
       caption: "",
       character_id: editor.characters[0]?.id ?? null,
       dub_only: false,
@@ -404,6 +432,8 @@ export function Step3Editor({
       ...target,
       id: makeLocalId(),
       start_sec: splitPoint,
+      raw_start_sec: splitPoint,
+      raw_end_sec: target.raw_end_sec ?? target.end_sec,
       caption: rightCaption,
       thumbnail_filename: null,
     };
@@ -412,7 +442,16 @@ export function Step3Editor({
       ...prev,
       clips: prev.clips.flatMap((c) =>
         c.id === target.id
-          ? [{ ...c, end_sec: splitPoint, caption: leftCaption }, rightClip]
+          ? [
+              {
+                ...c,
+                end_sec: splitPoint,
+                raw_start_sec: c.raw_start_sec ?? c.start_sec,
+                raw_end_sec: splitPoint,
+                caption: leftCaption,
+              },
+              rightClip,
+            ]
           : [c]
       ),
     }));
@@ -426,9 +465,15 @@ export function Step3Editor({
     if (idx < 0 || idx >= sortedClips.length - 1) return;
     const nextClip = sortedClips[idx + 1];
 
+    const mergedEnd = Math.max(selectedClip.end_sec, nextClip.end_sec);
     const merged: ClipSegment = {
       ...selectedClip,
-      end_sec: Math.max(selectedClip.end_sec, nextClip.end_sec),
+      end_sec: mergedEnd,
+      raw_start_sec: selectedClip.raw_start_sec ?? selectedClip.start_sec,
+      raw_end_sec: Math.max(
+        selectedClip.raw_end_sec ?? selectedClip.end_sec,
+        nextClip.raw_end_sec ?? nextClip.end_sec
+      ),
       caption: [selectedClip.caption.trim(), nextClip.caption.trim()].filter(Boolean).join(" "),
     };
 
@@ -522,7 +567,13 @@ export function Step3Editor({
         ...prev,
         clips: prev.clips.map((c) =>
           c.id === selectedClip.id
-            ? { ...c, start_sec: res.clip.start_sec, end_sec: res.clip.end_sec }
+            ? {
+                ...c,
+                start_sec: res.clip.start_sec,
+                end_sec: res.clip.end_sec,
+                raw_start_sec: res.clip.start_sec,
+                raw_end_sec: res.clip.end_sec,
+              }
             : c
         ),
       }));
@@ -554,8 +605,23 @@ export function Step3Editor({
         {/* Left: Synced Video + WaveSurfer Timeline */}
         <section className="panel stack">
           <div className="row-between" style={{ flexWrap: "wrap" }}>
-            <div className="row">
+            <div className="row" style={{ flexWrap: "wrap" }}>
               <h2 className="panel-title">3. Waveform &amp; Splice Editor</h2>
+              {project.has_backing_stem ? (
+                <span
+                  className="badge badge-teal"
+                  title="AI-separated instrumental plays during spoken clips; original SFX & music play in all non-clip gaps"
+                >
+                  AI-Separated Backing
+                </span>
+              ) : project.has_original_audio ? (
+                <span
+                  className="badge badge-warn"
+                  title="Original music & SFX plays between spoken clips and ducks smoothly during spoken lines"
+                >
+                  Ducked Fallback Backing
+                </span>
+              ) : null}
               {dirty && <span className="badge badge-warn">Unsaved edits</span>}
               {statusMessage && !dirty && <span className="small muted">{statusMessage}</span>}
             </div>
@@ -740,6 +806,53 @@ export function Step3Editor({
                 </button>
               </div>
             </div>
+
+            <div
+              className="row-between"
+              style={{
+                marginTop: 10,
+                paddingTop: 10,
+                borderTop: "1px solid var(--border)",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <label
+                  htmlFor="input-editor-buffer-ms"
+                  className="small muted"
+                  style={{ fontWeight: 600 }}
+                >
+                  Clip Edge Buffer (ms):
+                </label>
+                <input
+                  id="input-editor-buffer-ms"
+                  type="number"
+                  min={0}
+                  max={2000}
+                  step={25}
+                  className="input mono small"
+                  style={{ width: 92, padding: "4px 8px" }}
+                  value={bufferMs}
+                  onChange={(e) =>
+                    setBufferMs(Math.max(0, Math.min(2000, Number(e.target.value) || 0)))
+                  }
+                />
+                <button
+                  id="btn-apply-buffer"
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={editor.clips.length === 0}
+                  onClick={handleApplyBuffer}
+                  title="Re-pad every clip outward from its base boundaries (clamped at midpoints so clips never overlap; Undo restores prior bounds)"
+                >
+                  Apply to All Clips
+                </button>
+              </div>
+              <span className="small muted">
+                Pads ±ms non-destructively (0 = exact cuts, auto-clamped between neighbors).
+              </span>
+            </div>
           </div>
 
           {/* Cast / Bulk Character Rename */}
@@ -855,7 +968,7 @@ export function Step3Editor({
                       onChange={(e) => {
                         const val = Math.max(0, Number(e.target.value) || 0);
                         if (val < selectedClip.end_sec - 0.05) {
-                          updateSelectedClip({ start_sec: val });
+                          updateSelectedClip({ start_sec: val, raw_start_sec: val });
                         }
                       }}
                     />
@@ -870,7 +983,7 @@ export function Step3Editor({
                       value={Number(selectedClip.end_sec.toFixed(3))}
                       onChange={(e) => {
                         const val = Math.max(selectedClip.start_sec + 0.08, Number(e.target.value) || 0);
-                        updateSelectedClip({ end_sec: val });
+                        updateSelectedClip({ end_sec: val, raw_end_sec: val });
                       }}
                     />
                   </div>

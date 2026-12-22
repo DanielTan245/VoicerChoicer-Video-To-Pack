@@ -68,7 +68,7 @@ def test_end_to_end_upload_edit_retranscribe_snap_export_and_import(
     assert proj["has_original_audio"] is True
     char_id = proj["characters"][0]["id"]
 
-    # 3. Save clips in Step 3 Editor
+    # 3. Save clips and clip_buffer_ms in Step 3 Editor
     edited = api_client.put(
         f"/api/projects/{project_id}/editor",
         json={
@@ -84,10 +84,12 @@ def test_end_to_end_upload_edit_retranscribe_snap_export_and_import(
                     "audio_source": "original",
                 }
             ],
+            "clip_buffer_ms": 200,
         },
     )
     assert edited.status_code == 200
     assert edited.json()["clips"][0]["thumbnail_filename"] == "clip01.jpg"
+    assert edited.json()["processing"]["clip_buffer_ms"] == 200
 
     # 4. Targeted per-clip re-transcribe (mocked WhisperX)
     monkeypatch.setattr(
@@ -99,10 +101,14 @@ def test_end_to_end_upload_edit_retranscribe_snap_export_and_import(
     assert retrans.status_code == 200
     assert retrans.json()["caption"] == "Crisp accurate dub caption!"
 
-    # 5. Per-clip normalized preview audio & frame thumbnail
+    # 5. Per-clip normalized preview audio, composite backing preview, & frame thumbnail
     clip_audio = api_client.get(f"/api/projects/{project_id}/clips/clip01/audio")
     assert clip_audio.status_code == 200
     assert len(clip_audio.content) > 100
+
+    comp_backing = api_client.get(f"/api/projects/{project_id}/media/composite_backing")
+    assert comp_backing.status_code == 200
+    assert len(comp_backing.content) > 100
 
     frame_res = api_client.get(f"/api/projects/{project_id}/frames/clip01.jpg")
     assert frame_res.status_code == 200
@@ -119,6 +125,7 @@ def test_end_to_end_upload_edit_retranscribe_snap_export_and_import(
 
     zf = zipfile.ZipFile(io.BytesIO(zip_res.content))
     assert any(name.endswith("dub_video.ogv") for name in zf.namelist())
+    assert any(name.endswith("_backing_track.mp3") for name in zf.namelist())
     assert any(name.endswith("_pack_info.ini") for name in zf.namelist())
 
     # 7. Export directly to local folder (should reuse cached OGV!)

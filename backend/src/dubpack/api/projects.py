@@ -26,7 +26,7 @@ from dubpack.models import (
     UpdatePackInfoRequest,
     UpdateTrimRequest,
 )
-from dubpack.pipeline.exporter import slice_clip_audio
+from dubpack.pipeline.exporter import ensure_composite_backing_wav, slice_clip_audio
 from dubpack.pipeline.ffmpeg import (
     capture_frame_jpg,
     capture_icon_png,
@@ -129,6 +129,7 @@ async def upload_local_video(
     project.error_message = None
     project.export_cache.ogv_cache_key = None
     project.export_cache.backing_cache_key = None
+    project.export_cache.composite_backing_key = None
     store.save(project)
     return project
 
@@ -175,6 +176,7 @@ def prepare_manual_workspace(
     project.processing.separate_vocals = False
     project.export_cache.ogv_cache_key = None
     project.export_cache.backing_cache_key = None
+    project.export_cache.composite_backing_key = None
     if not project.characters:
         project.characters = [Character(name="Speaker 1", color=CHARACTER_PALETTE[0])]
     project.status = "ready"
@@ -196,6 +198,10 @@ def update_editor_state(
 
     sorted_clips = sorted(payload.clips, key=lambda c: (c.start_sec, c.end_sec))
     for clip in sorted_clips:
+        if clip.raw_start_sec is None:
+            clip.raw_start_sec = clip.start_sec
+        if clip.raw_end_sec is None:
+            clip.raw_end_sec = clip.end_sec
         prev = old_by_id.get(clip.id)
         bounds_changed = (
             prev is None
@@ -213,6 +219,8 @@ def update_editor_state(
 
     project.characters = payload.characters
     project.clips = sorted_clips
+    if payload.clip_buffer_ms is not None:
+        project.processing.clip_buffer_ms = payload.clip_buffer_ms
     return store.save(project)
 
 
@@ -227,6 +235,8 @@ def update_pack_info(
     project.pack_info.subtitle = payload.subtitle
     project.pack_info.authors = payload.authors
     project.pack_info.description = payload.description
+    if payload.backing_format is not None:
+        project.pack_info.backing_format = payload.backing_format
     if payload.icon_timestamp_sec is not None:
         project.pack_info.icon_timestamp_sec = payload.icon_timestamp_sec
         project.pack_info.has_custom_icon = False
@@ -251,11 +261,19 @@ async def upload_custom_icon(
 @router.get("/{project_id}/media/{kind}")
 def get_project_media(
     project_id: str,
-    kind: Literal["raw_video", "trimmed_video", "original_audio", "vocals", "backing", "icon"],
+    kind: Literal[
+        "raw_video",
+        "trimmed_video",
+        "original_audio",
+        "vocals",
+        "backing",
+        "composite_backing",
+        "icon",
+    ],
     ts: float | None = None,
     store: ProjectStore = Depends(get_store),
 ) -> FileResponse:
-    """Serve project video, audio stems, or pack icon with Range request support."""
+    """Serve project video, audio stems, composite backing track, or pack icon."""
     project = store.load(project_id)
 
     if kind == "raw_video":
@@ -287,6 +305,12 @@ def get_project_media(
         if not path.exists():
             raise HTTPException(status_code=404, detail="Backing stem not found.")
         return FileResponse(path, media_type="audio/wav")
+
+    if kind == "composite_backing":
+        comp_path, _ = ensure_composite_backing_wav(project, store)
+        if comp_path is None or not comp_path.exists():
+            raise HTTPException(status_code=404, detail="Composite backing audio not available.")
+        return FileResponse(comp_path, media_type="audio/wav")
 
     # kind == "icon"
     custom_icon = store.custom_icon_path(project.id)

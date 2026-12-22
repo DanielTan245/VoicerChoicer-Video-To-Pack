@@ -20,10 +20,11 @@ from dubpack.models import (
     utc_now_iso,
 )
 from dubpack.pipeline.ffmpeg import (
+    build_composite_backing_wav,
     capture_frame_jpg,
     capture_icon_png,
     slice_and_peak_normalize_wav,
-    transcode_backing_ogg,
+    transcode_backing_audio,
     transcode_ogv_720p,
 )
 from dubpack.store import ProjectStore
@@ -132,18 +133,71 @@ def compute_ogv_cache_key(project: Project, store: ProjectStore) -> str | None:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def compute_backing_cache_key(project: Project, store: ProjectStore) -> str | None:
-    """Compute stable cache key for _backing_track.ogg based on backing stem file identity."""
+def compute_composite_backing_key(project: Project, store: ProjectStore) -> str | None:
+    """Compute cache key for the composited backing track WAV (stems + clip intervals)."""
     backing = store.backing_stem_path(project.id)
-    if not backing.exists():
+    original = store.original_audio_path(project.id)
+    has_backing = backing.exists()
+    has_orig = original.exists() and project.source.kind != "imported_pack"
+    if not has_backing and not has_orig:
         return None
-    stat = backing.stat()
-    payload = f"backing-v1:{project.processing.separator_model}:{stat.st_size}:{stat.st_mtime_ns}"
+
+    parts: list[str] = [f"comp-v2:{project.source.kind}:{project.processing.separator_model}"]
+    if has_backing:
+        st = backing.stat()
+        parts.append(f"b:{st.st_size}:{st.st_mtime_ns}")
+    if has_orig:
+        st = original.stat()
+        parts.append(f"o:{st.st_size}:{st.st_mtime_ns}")
+    spans = sorted((round(c.start_sec, 3), round(c.end_sec, 3)) for c in project.clips)
+    parts.append(f"clips:{spans}")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def compute_backing_cache_key(project: Project, store: ProjectStore) -> str | None:
+    """Compute stable cache key for encoded _backing_track.{mp3|wav|ogg}."""
+    comp_key = compute_composite_backing_key(project, store)
+    if comp_key is None:
+        return None
+    fmt = project.pack_info.backing_format
+    payload = f"backing-v2:{fmt}:{comp_key}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def ensure_composite_backing_wav(project: Project, store: ProjectStore) -> tuple[Path | None, bool]:
+    """Build or reuse the composited backing WAV (AI stem + restored non-clip SFX, or ducked)."""
+    comp_path = store.cached_composite_backing_wav_path(project.id)
+    comp_key = compute_composite_backing_key(project, store)
+    if comp_key is None:
+        return None, False
+
+    if comp_path.exists() and project.export_cache.composite_backing_key == comp_key:
+        return comp_path, True
+
+    backing_wav = store.backing_stem_path(project.id)
+    original_wav = store.original_audio_path(project.id)
+    use_orig = (
+        original_wav if (original_wav.exists() and project.source.kind != "imported_pack") else None
+    )
+    use_back = backing_wav if backing_wav.exists() else None
+    intervals = [(c.start_sec, c.end_sec) for c in project.clips]
+
+    build_composite_backing_wav(
+        original_audio_path=use_orig,
+        backing_stem_path=use_back,
+        clip_intervals=intervals,
+        output_path=comp_path,
+        crossfade_ms=50.0,
+    )
+    project.export_cache.composite_backing_key = comp_key
+    store.save(project)
+    return comp_path, False
+
+
 def resolve_clip_audio_source(
-    project: Project, clip: ClipSegment, store: ProjectStore
+    project: Project,
+    clip: ClipSegment,
+    store: ProjectStore,
 ) -> tuple[Path, bool]:
     """Return (source_audio_path, is_standalone_imported_clip)."""
     if clip.audio_source == "imported_clip" and clip.imported_wav_filename:
@@ -309,13 +363,19 @@ def audit_project(project: Project, store: ProjectStore) -> AuditReport:
         )
     )
 
+    backing_fmt = project.pack_info.backing_format
     backing_key = compute_backing_cache_key(project, store)
-    cached_backing = store.cached_backing_ogg_path(project.id)
+    cached_backing = store.cached_backing_path(project.id, backing_fmt)
     backing_cached = cached_backing.exists() and (
-        (backing_key is not None and project.export_cache.backing_cache_key == backing_key)
+        (
+            backing_key is not None
+            and project.export_cache.backing_cache_key == backing_key
+            and project.export_cache.backing_cache_format == backing_fmt
+        )
         or (
             project.source.kind == "imported_pack"
             and project.export_cache.backing_cache_key == "imported"
+            and project.export_cache.backing_cache_format == backing_fmt
         )
     )
 
@@ -356,25 +416,32 @@ def _ensure_cached_ogv(project: Project, store: ProjectStore) -> tuple[Path, boo
     return cached_ogv, False
 
 
-def _ensure_cached_backing_ogg(project: Project, store: ProjectStore) -> tuple[Path | None, bool]:
-    cached_backing = store.cached_backing_ogg_path(project.id)
-    backing_wav = store.backing_stem_path(project.id)
+def _ensure_cached_backing(project: Project, store: ProjectStore) -> tuple[Path | None, bool]:
+    fmt = project.pack_info.backing_format
+    cached_backing = store.cached_backing_path(project.id, fmt)
     backing_key = compute_backing_cache_key(project, store)
 
     if cached_backing.exists() and (
-        (backing_key is not None and project.export_cache.backing_cache_key == backing_key)
+        (
+            backing_key is not None
+            and project.export_cache.backing_cache_key == backing_key
+            and project.export_cache.backing_cache_format == fmt
+        )
         or (
             project.source.kind == "imported_pack"
             and project.export_cache.backing_cache_key == "imported"
+            and project.export_cache.backing_cache_format == fmt
         )
     ):
         return cached_backing, True
 
-    if not backing_wav.exists():
+    comp_wav, _ = ensure_composite_backing_wav(project, store)
+    if comp_wav is None or not comp_wav.exists():
         return None, False
 
-    transcode_backing_ogg(backing_wav, cached_backing)
+    transcode_backing_audio(comp_wav, cached_backing, fmt=fmt)
     project.export_cache.backing_cache_key = backing_key or "generated"
+    project.export_cache.backing_cache_format = fmt
     return cached_backing, False
 
 
@@ -395,10 +462,10 @@ def build_pack_directory(
     cached_ogv, reused_ogv = _ensure_cached_ogv(project, store)
     shutil.copy2(cached_ogv, output_pack_dir / "dub_video.ogv")
 
-    # 2. Optional backing track (_backing_track.ogg) with caching
-    cached_backing, reused_backing = _ensure_cached_backing_ogg(project, store)
+    # 2. Backing track (_backing_track.{mp3|wav|ogg}) with caching (AI composite or ducked fallback)
+    cached_backing, reused_backing = _ensure_cached_backing(project, store)
     if cached_backing is not None and cached_backing.exists():
-        shutil.copy2(cached_backing, output_pack_dir / "_backing_track.ogg")
+        shutil.copy2(cached_backing, output_pack_dir / cached_backing.name)
 
     # 3. Pack icon (_icon.png)
     icon_filename: str | None = None

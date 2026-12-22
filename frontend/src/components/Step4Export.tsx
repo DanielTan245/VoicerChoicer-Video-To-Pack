@@ -12,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { AuditReport, Project, SettingsResponse } from "../types/project";
+import type { AuditReport, BackingFormat, Project, SettingsResponse } from "../types/project";
 import { DubPreviewPlayer } from "./DubPreviewPlayer";
 
 interface Step4ExportProps {
@@ -33,6 +33,9 @@ export function Step4Export({
   const [subtitle, setSubtitle] = useState(project.pack_info.subtitle);
   const [authorsText, setAuthorsText] = useState(project.pack_info.authors.join(", "));
   const [description, setDescription] = useState(project.pack_info.description);
+  const [backingFormat, setBackingFormat] = useState<BackingFormat>(
+    project.pack_info.backing_format ?? "mp3"
+  );
   const [iconTs, setIconTs] = useState<number>(
     project.pack_info.icon_timestamp_sec ?? Math.min(1.0, (project.scene_duration ?? 2) / 2)
   );
@@ -59,6 +62,7 @@ export function Step4Export({
     setSubtitle(project.pack_info.subtitle);
     setAuthorsText(project.pack_info.authors.join(", "));
     setDescription(project.pack_info.description);
+    setBackingFormat(project.pack_info.backing_format ?? "mp3");
     setIconTs(
       project.pack_info.icon_timestamp_sec ?? Math.min(1.0, (project.scene_duration ?? 2) / 2)
     );
@@ -83,6 +87,7 @@ export function Step4Export({
           .map((s) => s.trim())
           .filter(Boolean),
         description,
+        backing_format: backingFormat,
         icon_timestamp_sec: project.pack_info.has_custom_icon ? null : iconTs,
       });
       onProjectUpdated(updated);
@@ -236,10 +241,17 @@ export function Step4Export({
       {/* Right: _pack_info.ini, _icon.png, and Export Actions */}
       <aside className="panel stack">
         <div>
-          <h2 className="panel-title">4. Pack Metadata &amp; Export</h2>
+          <div className="row-between" style={{ gap: 8, flexWrap: "wrap" }}>
+            <h2 className="panel-title">4. Pack Metadata &amp; Export</h2>
+            {project.has_backing_stem ? (
+              <span className="badge badge-teal">AI-Separated Backing</span>
+            ) : project.has_original_audio ? (
+              <span className="badge badge-warn">Ducked Fallback Backing</span>
+            ) : null}
+          </div>
           <p className="panel-subtitle">
             Generates <code className="mono">dub_video.ogv</code> (≤720p, no audio),{" "}
-            <code className="mono">_backing_track.ogg</code>, peak-normalized{" "}
+            <code className="mono">_backing_track.{backingFormat}</code>, peak-normalized{" "}
             <code className="mono">.wav</code> clips, <code className="mono">.ini</code> metadata,
             and <code className="mono">.jpg</code> cue frames.
           </p>
@@ -362,6 +374,25 @@ export function Step4Export({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
+        </div>
+
+        <div className="field">
+          <label className="field-label" htmlFor="pack-backing-format">
+            Backing Track Format
+          </label>
+          <select
+            id="pack-backing-format"
+            className="select"
+            value={backingFormat}
+            onChange={(e) => setBackingFormat(e.target.value as BackingFormat)}
+          >
+            <option value="mp3">MP3 — _backing_track.mp3 (Recommended)</option>
+            <option value="wav">WAV — _backing_track.wav (Lossless)</option>
+            <option value="ogg">OGG — _backing_track.ogg</option>
+          </select>
+          <span className="small muted">
+            MP3 is universally supported in The Choicer Voicer v0.5+ and keeps ZIP sizes compact.
+          </span>
         </div>
 
         <button

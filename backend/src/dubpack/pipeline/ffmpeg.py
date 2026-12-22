@@ -261,7 +261,17 @@ def transcode_ogv_720p(input_path: Path, output_path: Path, quality: int = 7) ->
 
 
 def transcode_backing_ogg(input_path: Path, output_path: Path, quality: int = 5) -> Path:
-    """Encode dialogue-removed backing stem to Ogg Vorbis (_backing_track.ogg)."""
+    """Encode backing stem to Ogg Vorbis (_backing_track.ogg)."""
+    return transcode_backing_audio(input_path, output_path, fmt="ogg", quality=quality)
+
+
+def transcode_backing_audio(
+    input_path: Path,
+    output_path: Path,
+    fmt: str = "mp3",
+    quality: int = 5,
+) -> Path:
+    """Encode composite backing track to MP3 (default), WAV, or OGG for Choicer Voicer v0.5+."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg",
@@ -272,14 +282,158 @@ def transcode_backing_ogg(input_path: Path, output_path: Path, quality: int = 5)
         "-i",
         str(input_path),
         "-vn",
-        "-c:a",
-        "libvorbis",
-        "-q:a",
-        str(quality),
-        str(output_path),
     ]
+    if fmt == "wav":
+        cmd.extend(["-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"])
+    elif fmt == "ogg":
+        cmd.extend(["-c:a", "libvorbis", "-q:a", str(quality)])
+    else:
+        cmd.extend(["-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2"])
+    cmd.append(str(output_path))
     _run_subprocess(cmd, "ffmpeg")
     return output_path
+
+
+def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Sort and merge overlapping or nearly touching [start, end] spans."""
+    cleaned = sorted((max(0.0, s), e) for s, e in intervals if e > s)
+    if not cleaned:
+        return []
+    merged: list[list[float]] = [[cleaned[0][0], cleaned[0][1]]]
+    for start, end in cleaned[1:]:
+        if start <= merged[-1][1] + 0.01:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(item[0], item[1]) for item in merged]
+
+
+def _build_mask_expression(intervals: list[tuple[float, float]], crossfade_sec: float) -> str:
+    """Build an FFmpeg frame-evaluated mask M(t) in [0, 1]: 1 inside clips, 0 outside."""
+    ramp = max(0.005, crossfade_sec)
+    terms: list[str] = []
+    for start, end in intervals:
+        s_lo = max(0.0, start - ramp)
+        e_hi = end + ramp
+        if s_lo <= 0.0 and start <= 0.0:
+            lead = "1"
+        else:
+            lead_ramp = max(0.005, start - s_lo)
+            lead = f"clip((t-{s_lo:.4f})/{lead_ramp:.4f},0,1)"
+        trail = f"clip(({e_hi:.4f}-t)/{ramp:.4f},0,1)"
+        terms.append(f"({lead}*{trail})")
+    return f"min(1,{'+'.join(terms)})"
+
+
+def build_composite_backing_wav(
+    original_audio_path: Path | None,
+    backing_stem_path: Path | None,
+    clip_intervals: list[tuple[float, float]],
+    output_path: Path,
+    crossfade_ms: float = 50.0,
+) -> Path:
+    """Build a complete scene backing track WAV with non-clip SFX restored or dialogue muted.
+
+    - When both ``original_audio_path`` and AI ``backing_stem_path`` exist: plays the AI
+      instrumental stem during clip spans and smoothly crossfades (50 ms) back to the full
+      original audio in all non-clip gaps so background sound effects are preserved.
+    - When only ``original_audio_path`` exists (vocal separation OFF / Manual Mode): smoothly
+      mutes clip spans while keeping 100% of original music and SFX outside spoken lines.
+    - When only ``backing_stem_path`` exists (e.g., imported pack): copies it directly.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    has_orig = original_audio_path is not None and original_audio_path.exists()
+    has_back = backing_stem_path is not None and backing_stem_path.exists()
+
+    if not has_orig and not has_back:
+        raise ExternalCommandError(
+            tool="ffmpeg",
+            returncode=1,
+            stderr=(
+                "Cannot build composite backing track: neither original nor backing audio exists."
+            ),
+        )
+
+    if not has_orig and has_back:
+        assert backing_stem_path is not None
+        extract_audio_wav(backing_stem_path, output_path, sample_rate=44100, channels=2)
+        return output_path
+
+    assert original_audio_path is not None
+    merged = _merge_intervals(clip_intervals)
+    if not merged:
+        extract_audio_wav(original_audio_path, output_path, sample_rate=44100, channels=2)
+        return output_path
+
+    mask_expr = _build_mask_expression(merged, crossfade_sec=crossfade_ms / 1000.0)
+    script_path = output_path.parent / f".{output_path.stem}_filter.txt"
+
+    try:
+        if has_back:
+            assert backing_stem_path is not None
+            filter_graph = (
+                f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                f"asetnsamples=n=256:p=0,"
+                f"volume='1-({mask_expr})':eval=frame[orig_env];\n"
+                f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                f"asetnsamples=n=256:p=0,"
+                f"volume='{mask_expr}':eval=frame[back_env];\n"
+                f"[orig_env][back_env]amix=inputs=2:duration=first:normalize=0[out]\n"
+            )
+            script_path.write_text(filter_graph, encoding="utf-8")
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(original_audio_path),
+                "-i",
+                str(backing_stem_path),
+                "-filter_complex_script",
+                str(script_path),
+                "-map",
+                "[out]",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                str(output_path),
+            ]
+        else:
+            filter_graph = (
+                f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                f"asetnsamples=n=256:p=0,"
+                f"volume='1-({mask_expr})':eval=frame[out]\n"
+            )
+            script_path.write_text(filter_graph, encoding="utf-8")
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(original_audio_path),
+                "-filter_complex_script",
+                str(script_path),
+                "-map",
+                "[out]",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                str(output_path),
+            ]
+        _run_subprocess(cmd, "ffmpeg")
+        return output_path
+    finally:
+        script_path.unlink(missing_ok=True)
 
 
 def detect_max_volume_db(
@@ -313,8 +467,9 @@ def slice_and_peak_normalize_wav(
     end_sec: float,
     target_peak_db: float = -1.0,
     sample_rate: int = 44100,
+    fade_ms: float = 10.0,
 ) -> Path:
-    """Slice [start_sec, end_sec] into uncompressed PCM WAV and peak-normalize to target_peak_db."""
+    """Slice [start_sec, end_sec] into PCM WAV, peak-normalize, and apply subtle edge fades."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     duration = max(0.02, end_sec - start_sec)
 
@@ -330,6 +485,15 @@ def slice_and_peak_normalize_wav(
         # Cap boost to +30 dB so near-silent clips don't amplify noise floor excessively
         gain_db = max(-30.0, min(30.0, gain_db))
 
+    filters: list[str] = []
+    if abs(gain_db) > 0.05:
+        filters.append(f"volume={gain_db:.2f}dB")
+    if fade_ms > 0.0 and duration >= 0.05:
+        fade_sec = min(fade_ms / 1000.0, duration / 4.0)
+        fade_out_start = max(0.0, duration - fade_sec)
+        filters.append(f"afade=t=in:st=0:d={fade_sec:.4f}")
+        filters.append(f"afade=t=out:st={fade_out_start:.4f}:d={fade_sec:.4f}")
+
     cmd = [
         "ffmpeg",
         "-y",
@@ -344,8 +508,8 @@ def slice_and_peak_normalize_wav(
         f"{duration:.4f}",
         "-vn",
     ]
-    if abs(gain_db) > 0.05:
-        cmd.extend(["-af", f"volume={gain_db:.2f}dB"])
+    if filters:
+        cmd.extend(["-af", ",".join(filters)])
     cmd.extend(
         [
             "-acodec",

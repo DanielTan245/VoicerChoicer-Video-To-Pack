@@ -149,8 +149,8 @@ export function Step2Processing({
           <div>
             <div style={{ fontWeight: 500 }}>Separate Vocals &amp; Backing Track</div>
             <div className="small muted">
-              Produces <code className="mono">_backing_track.ogg</code> and slices voice clips from
-              isolated dialogue
+              Produces <code className="mono">_backing_track.mp3</code> with dialogue removed and
+              non-clip SFX restored (if turned off, exports a ducked fallback track instead)
             </div>
           </div>
           <input
@@ -189,6 +189,38 @@ export function Step2Processing({
               disabled={running}
               onChange={(e) => setConfig({ ...config, enable_diarization: e.target.checked })}
             />
+          </div>
+        </div>
+
+        <div className="switch-row">
+          <div>
+            <label htmlFor="input-clip-buffer-ms" style={{ fontWeight: 500 }}>
+              Clip Edge Buffer (ms) — Optional
+            </label>
+            <div className="small muted">
+              Pads both ends of each AI-detected clip by ±ms so cuts aren&apos;t abrupt (clamped
+              automatically so adjacent clips never overlap; set 0 for exact WhisperX cuts)
+            </div>
+          </div>
+          <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+            <input
+              id="input-clip-buffer-ms"
+              type="number"
+              min={0}
+              max={2000}
+              step={25}
+              className="input mono small"
+              style={{ width: 92 }}
+              disabled={running}
+              value={config.clip_buffer_ms ?? 150}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  clip_buffer_ms: Math.max(0, Math.min(2000, Number(e.target.value) || 0)),
+                })
+              }
+            />
+            <span className="small muted mono">ms</span>
           </div>
         </div>
 

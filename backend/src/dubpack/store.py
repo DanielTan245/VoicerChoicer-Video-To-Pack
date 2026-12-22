@@ -72,8 +72,15 @@ class ProjectStore:
     def cached_ogv_path(self, project_id: str) -> Path:
         return self.cache_dir(project_id) / "dub_video.ogv"
 
+    def cached_backing_path(self, project_id: str, fmt: str = "mp3") -> Path:
+        ext = fmt if fmt in ("mp3", "wav", "ogg") else "mp3"
+        return self.cache_dir(project_id) / f"_backing_track.{ext}"
+
     def cached_backing_ogg_path(self, project_id: str) -> Path:
-        return self.cache_dir(project_id) / "_backing_track.ogg"
+        return self.cached_backing_path(project_id, "ogg")
+
+    def cached_composite_backing_wav_path(self, project_id: str) -> Path:
+        return self.cache_dir(project_id) / "composite_backing.wav"
 
     def create(self, project: Project | None = None) -> Project:
         proj = project or Project()

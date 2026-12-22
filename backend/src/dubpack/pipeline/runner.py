@@ -15,6 +15,7 @@ from dubpack.models import (
     Project,
     TrimRange,
 )
+from dubpack.pipeline.buffer import apply_clip_buffer
 from dubpack.pipeline.ffmpeg import (
     capture_frame_jpg,
     extract_audio_wav,
@@ -118,6 +119,7 @@ def run_processing_pipeline(
             project.has_vocals_stem = vocals_path.exists()
             project.has_backing_stem = backing_path.exists()
             project.export_cache.backing_cache_key = None
+            project.export_cache.composite_backing_key = None
             transcription_audio = vocals_path
             default_clip_source = "vocals"
             store.save(project)
@@ -125,10 +127,13 @@ def run_processing_pipeline(
             # Remove stale stems if user disabled separation
             store.vocals_stem_path(project.id).unlink(missing_ok=True)
             store.backing_stem_path(project.id).unlink(missing_ok=True)
-            store.cached_backing_ogg_path(project.id).unlink(missing_ok=True)
+            for fmt in ("mp3", "wav", "ogg"):
+                store.cached_backing_path(project.id, fmt).unlink(missing_ok=True)
+            store.cached_composite_backing_wav_path(project.id).unlink(missing_ok=True)
             project.has_vocals_stem = False
             project.has_backing_stem = False
             project.export_cache.backing_cache_key = None
+            project.export_cache.composite_backing_key = None
             store.save(project)
 
         # 4. WhisperX transcription + forced alignment + optional pyannote diarization
@@ -175,21 +180,12 @@ def run_processing_pipeline(
 
         # Build Characters & ClipSegments (keep WhisperX segments as-is without auto-splitting)
         speaker_to_char: dict[str, Character] = {}
-        clips: list[ClipSegment] = []
+        raw_clips: list[ClipSegment] = []
         frames_dir = store.frames_dir(project.id)
 
         if not result.diarization_used:
             default_char = Character(name="Speaker 1", color=CHARACTER_PALETTE[0])
             speaker_to_char["SPEAKER_00"] = default_char
-
-        emit(
-            JobProgressEvent(
-                project_id=project.id,
-                stage="extracting_frames",
-                progress=0.90,
-                message="Capturing preview frames for each detected line...",
-            )
-        )
 
         for seg in result.segments:
             speaker_key = seg.speaker or "SPEAKER_00"
@@ -208,18 +204,39 @@ def run_processing_pipeline(
             if end_clamped <= seg.start_sec:
                 continue
 
-            clip = ClipSegment(
-                start_sec=seg.start_sec,
-                end_sec=round(end_clamped, 3),
-                caption=seg.text,
-                character_id=char.id,
-                audio_source="vocals" if default_clip_source == "vocals" else "original",
+            raw_clips.append(
+                ClipSegment(
+                    start_sec=seg.start_sec,
+                    end_sec=round(end_clamped, 3),
+                    raw_start_sec=seg.start_sec,
+                    raw_end_sec=round(end_clamped, 3),
+                    caption=seg.text,
+                    character_id=char.id,
+                    audio_source="vocals" if default_clip_source == "vocals" else "original",
+                )
             )
+
+        # Apply optional symmetric clip edge buffer (±clip_buffer_ms, midpoint-clamped)
+        clips = apply_clip_buffer(
+            raw_clips,
+            buffer_ms=project.processing.clip_buffer_ms,
+            scene_duration=project.scene_duration,
+        )
+
+        emit(
+            JobProgressEvent(
+                project_id=project.id,
+                stage="extracting_frames",
+                progress=0.90,
+                message="Capturing preview frames for each detected line...",
+            )
+        )
+
+        for clip in clips:
             thumb_name = f"{clip.id}.jpg"
             midpoint = clip.start_sec + (clip.duration / 2.0)
             capture_frame_jpg(trimmed_video, frames_dir / thumb_name, timestamp_sec=midpoint)
             clip.thumbnail_filename = thumb_name
-            clips.append(clip)
 
         project.diarization_used = result.diarization_used
         project.characters = list(speaker_to_char.values())

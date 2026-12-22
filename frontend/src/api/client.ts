@@ -186,12 +186,17 @@ export const api = {
   saveEditorState(
     projectId: string,
     characters: Character[],
-    clips: ClipSegment[]
+    clips: ClipSegment[],
+    clipBufferMs?: number
   ): Promise<Project> {
     return apiFetch<Project>(`/api/projects/${projectId}/editor`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ characters, clips }),
+      body: JSON.stringify({
+        characters,
+        clips,
+        clip_buffer_ms: clipBufferMs ?? null,
+      }),
     });
   },
 
@@ -228,7 +233,10 @@ export const api = {
   // Step 4 Pack Info, Audit & Export
   updatePackInfo(
     projectId: string,
-    packInfo: Pick<PackInfo, "name" | "subtitle" | "authors" | "description" | "icon_timestamp_sec">
+    packInfo: Pick<
+      PackInfo,
+      "name" | "subtitle" | "authors" | "description" | "icon_timestamp_sec" | "backing_format"
+    >
   ): Promise<Project> {
     return apiFetch<Project>(`/api/projects/${projectId}/pack-info`, {
       method: "PUT",
@@ -297,7 +305,14 @@ export const api = {
   // Media URLs
   mediaUrl(
     projectId: string,
-    kind: "raw_video" | "trimmed_video" | "original_audio" | "vocals" | "backing" | "icon",
+    kind:
+      | "raw_video"
+      | "trimmed_video"
+      | "original_audio"
+      | "vocals"
+      | "backing"
+      | "composite_backing"
+      | "icon",
     query?: string
   ): string {
     return `/api/projects/${projectId}/media/${kind}${query ? `?${query}` : ""}`;

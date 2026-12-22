@@ -64,24 +64,38 @@ def _cmd_separate(payload: dict[str, object]) -> dict[str, object]:
         if candidate.exists():
             resolved_paths.append(candidate)
 
+    non_vocal_tags = (
+        "no_vocals",
+        "no-vocals",
+        "no_vocal",
+        "non_vocal",
+        "instrumental",
+        "(inst)",
+        "_inst",
+        "accompaniment",
+        "backing",
+        "karaoke",
+        "music",
+        "drums",
+        "bass",
+        "other",
+    )
     vocals_src: Path | None = None
-    backing_src: Path | None = None
+    backing_sources: list[Path] = []
     for path in resolved_paths:
         lower = path.name.lower()
-        if "vocal" in lower and vocals_src is None:
+        if any(tag in lower for tag in non_vocal_tags):
+            backing_sources.append(path)
+        elif "vocal" in lower and vocals_src is None:
             vocals_src = path
-        elif (
-            any(tag in lower for tag in ("instrumental", "no_vocals", "music", "backing"))
-            and backing_src is None
-        ):
-            backing_src = path
+        else:
+            backing_sources.append(path)
 
-    if vocals_src is None and len(resolved_paths) >= 1:
+    if vocals_src is None and len(resolved_paths) >= 2:
         vocals_src = resolved_paths[0]
-    if backing_src is None and len(resolved_paths) >= 2:
-        backing_src = resolved_paths[1]
+        backing_sources = [p for p in resolved_paths[1:] if p != vocals_src]
 
-    if vocals_src is None or backing_src is None:
+    if vocals_src is None or not backing_sources:
         raise RuntimeError(
             f"audio-separator did not return both vocals and instrumental stems: {output_files}"
         )
@@ -89,7 +103,31 @@ def _cmd_separate(payload: dict[str, object]) -> dict[str, object]:
     vocals_out.parent.mkdir(parents=True, exist_ok=True)
     backing_out.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(vocals_src), str(vocals_out))
-    shutil.move(str(backing_src), str(backing_out))
+    if len(backing_sources) == 1:
+        shutil.move(str(backing_sources[0]), str(backing_out))
+    else:
+        import subprocess
+
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+        for stem in backing_sources:
+            cmd.extend(["-i", str(stem)])
+        inputs = "".join(f"[{idx}:a]" for idx in range(len(backing_sources)))
+        cmd.extend(
+            [
+                "-filter_complex",
+                f"{inputs}amix=inputs={len(backing_sources)}:duration=longest:normalize=0[out]",
+                "-map",
+                "[out]",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                str(backing_out),
+            ]
+        )
+        subprocess.run(cmd, check=True)
     shutil.rmtree(work_dir, ignore_errors=True)
     return {"vocals": str(vocals_out), "backing": str(backing_out)}
 

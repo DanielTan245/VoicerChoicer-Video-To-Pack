@@ -73,6 +73,7 @@ class ProcessingConfig(BaseModel):
     enable_diarization: bool = True
     min_speakers: int | None = Field(default=None, ge=1)
     max_speakers: int | None = Field(default=None, ge=1)
+    clip_buffer_ms: int = Field(default=150, ge=0, le=2000)
 
     @model_validator(mode="after")
     def validate_speakers(self) -> ProcessingConfig:
@@ -99,6 +100,8 @@ class ClipSegment(BaseModel):
     id: str = Field(default_factory=new_id)
     start_sec: float = Field(ge=0.0)
     end_sec: float = Field(gt=0.0)
+    raw_start_sec: float | None = Field(default=None, ge=0.0)
+    raw_end_sec: float | None = Field(default=None, gt=0.0)
     caption: str = ""
     character_id: str | None = None
     dub_only: bool = False
@@ -126,13 +129,16 @@ class PackInfo(BaseModel):
     description: str = Field(default="", max_length=1000)
     icon_timestamp_sec: float | None = Field(default=None, ge=0.0)
     has_custom_icon: bool = False
+    backing_format: Literal["mp3", "wav", "ogg"] = "mp3"
 
 
 class ExportCacheState(BaseModel):
-    """Tracks hashes for cached dub_video.ogv and _backing_track.ogg for fast re-exports."""
+    """Tracks hashes for cached dub_video.ogv and _backing_track for fast re-exports."""
 
     ogv_cache_key: str | None = None
     backing_cache_key: str | None = None
+    backing_cache_format: Literal["mp3", "wav", "ogg"] | None = None
+    composite_backing_key: str | None = None
     last_export_path: str | None = None
     last_exported_at: str | None = None
 
@@ -192,6 +198,7 @@ class UpdateEditorStateRequest(BaseModel):
 
     characters: list[Character]
     clips: list[ClipSegment]
+    clip_buffer_ms: int | None = Field(default=None, ge=0, le=2000)
 
 
 class UpdatePackInfoRequest(BaseModel):
@@ -200,6 +207,7 @@ class UpdatePackInfoRequest(BaseModel):
     authors: list[str] = Field(default_factory=list)
     description: str = Field(default="", max_length=1000)
     icon_timestamp_sec: float | None = Field(default=None, ge=0.0)
+    backing_format: Literal["mp3", "wav", "ogg"] | None = None
 
     @field_validator("authors", mode="before")
     @classmethod

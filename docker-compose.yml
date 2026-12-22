@@ -9,7 +9,7 @@ services:
         TORCH_INDEX_URL: ${TORCH_INDEX_URL:-}
     container_name: choicer-voicer-dubpack
     ports:
-      - "${PORT:-8000}:8000"
+      - "${PORT:-8765}:8000"
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
       - DEVICE=${DEVICE:-auto}
